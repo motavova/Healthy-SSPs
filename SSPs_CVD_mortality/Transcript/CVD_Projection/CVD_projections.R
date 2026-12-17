@@ -1,32 +1,32 @@
 # =============================================================================
 # Author: Martina Otavova
-# Updated: 23/09/2026
+# Updated: 16/12/2026
 #
-# Risk factors (updated 19/10/2026): Data/ihme_risk_factors.rds,
-# a copy of SSPs_IHME_risk_factors/Results/Final_17102026/ihme_risk_factors_1990_2100.rds
-# (scripts in SSPs_IHME_risk_factors/Transcript/Final_17102026/): smoking,
-# albuminuria and CKD5 with log GDP and no GDP x time term; FPG, SBP, LDL and
-# sodium with the 2023 gap fading at lambda = 0.05; no SSP ordering; BMI not
-# included. Each risk factor covers the ages of its GBD input, so albuminuria
-# and CKD5 also enter the models for ages 0-4 and 5-9 (smoking from 10-14,
-# FPG/SBP/LDL/sodium from 25-29).
+# Projects cardiovascular (CVD) mortality to 2100 under the five Shared
+# Socioeconomic Pathways (SSP1-SSP5) for 188 countries, by sex and 5-year
+# age group.
 #
-# Replicates CVD_projections.R (the production CVD-share mixed-effects model:
-# no-BMI risk factors, UN M49 sub-region random effect (World Bank regions
-# until 21/10/2026)) with ONE change: the all-cause mortality source - previously
-# a life table from Samir KC and population projections from wcde, or online SSP
-# explorer tool used to convert the model's predicted CVD SHARE into death COUNTS.
+# Model: one linear mixed-effects model per age group for the log CVD share
+# of all-cause deaths, fitted on observed data 1990-2023 (2020-2022 excluded).
+# Covariates: education, urbanisation, GDP, total fertility rate (TFR),
+# metabolic and behavioural risk factors, sex and a natural spline on year;
+# random effects for UN M49 sub-region and country. All 188 countries are
+# fitted in one model. Projected shares are capped at 0.85.
 #
-# One model for all 188 countries (16/12/2026): the 13 countries ATG, BRB, BRN,
-# DJI, ERI, GRD, GUM, LBY, MRT, PNG, SYC, UZB, VIR were until then fitted in a
-# separate model without TFR (chapters 8-9), because Data/tfr.rds had no TFR
-# history for them. Their 1990-2024 TFR is now filled from UN WPP 2024
-# (Transcript/CVD_Projection/TFR_group3_history.R, run before this script), so
-# they are fitted and projected in the main model with the other 175 countries.
-# Previous two-model version: Transcript/History/CVD_projections_two_models_20261216.R,
-# its output: Results/History/FinalOutput_two_models_20261216/. Comparison of the
-# two: Transcript/Tests/Group3InMain_03_compare.R (Results/Tests/History/Group3InMain/).
-# The cap on the projected CVD share (0.85, chapter 5) is unchanged.
+# CVD deaths = projected CVD share x projected all-cause deaths.
+#
+# Inputs (Data/):
+#   cardio.rds                   observed CVD and all-cause deaths, 1990-2023
+#   pop.rds                      population by SSP
+#   edu_gdp_urban.rds            education, GDP and urbanisation by SSP
+#   tfr.rds                      total fertility rate by SSP (history from UN WPP 2024)
+#   ihme_risk_factors.rds        projected risk factors by SSP (not on GitHub: over 100 MB)
+#   ProjDeaths_2025_shifted.rds  projected all-cause deaths by SSP (Samir KC)
+#
+# Outputs (Results/FinalOutput/):
+#   proj_spline.rds        projected CVD shares and deaths, 5-year grid 2030-2100
+#   proj_share_annual.rds  projected CVD shares, every year 2024-2100
+#   obs_and_proj.rds       observed 1990-2023 and projected series combined
 #
 # =============================================================================
 
