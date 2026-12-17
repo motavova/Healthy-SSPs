@@ -1,6 +1,6 @@
 # =============================================================================
 # Author: Martina Otavova
-# Updated: 16/12/2026
+# Updated: 17/12/2026
 #
 # Projects cardiovascular (CVD) mortality to 2100 under the five Shared
 # Socioeconomic Pathways (SSP1-SSP5) for 188 countries, by sex and 5-year
@@ -20,7 +20,8 @@
 #   pop.rds                      population by SSP
 #   edu_gdp_urban.rds            education, GDP and urbanisation by SSP
 #   tfr.rds                      total fertility rate by SSP (history from UN WPP 2024)
-#   ihme_risk_factors.rds        projected risk factors by SSP (not on GitHub: over 100 MB)
+#   ihme_risk_factors_SSP1-5.rds projected risk factors, one file per SSP
+#                                (from ihme_risk_factors.rds by RiskFactors_split_by_ssp.R)
 #   ProjDeaths_2025_shifted.rds  projected all-cause deaths by SSP (Samir KC)
 #
 # Outputs (Results/FinalOutput/):
@@ -125,7 +126,16 @@ mx_proj <- readRDS(file.path(input_dir, "ProjDeaths_2025_shifted.rds")) %>%  # S
            allcause_deaths_projdeaths = deaths * 1000 / 5)   # thousands -> head count, 5-year-period total -> annual
 
 
-risk_factors <- readRDS(file.path(input_dir, "ihme_risk_factors.rds")) %>%  # final IHME risk factor projections (unordered; see header); previous inputs: ihme_risk_factors_smooth_frontier_no_bmi(_loggdp).rds
+# Risk factor projections are stored as one file per SSP (each below GitHub's
+# 100 MB limit; made by RiskFactors_split_by_ssp.R). Read all five and combine.
+rf_files <- file.path(input_dir, paste0("ihme_risk_factors_SSP", 1:5, ".rds"))
+missing_rf <- rf_files[!file.exists(rf_files)]
+if (length(missing_rf) > 0) stop("Missing risk factor file(s): ", paste(basename(missing_rf), collapse = ", "),
+                                 ". Run Transcript/CVD_Projection/RiskFactors_split_by_ssp.R first.")
+risk_factors <- bind_rows(lapply(rf_files, readRDS)) %>%
+  arrange(iso3, sex, age, scenario, year)                                      # same row order as the full file
+stopifnot(setequal(unique(risk_factors$scenario), paste0("SSP", 1:5)))
+risk_factors <- risk_factors %>%
   select(iso3, age, sex, year, scenario, all_of(risk_factor_cols))            # keep only the identifying columns + the 8 candidate risk factors
 
 
