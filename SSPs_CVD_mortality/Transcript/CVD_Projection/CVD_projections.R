@@ -13,10 +13,20 @@
 #
 # Replicates CVD_projections.R (the production CVD-share mixed-effects model:
 # no-BMI risk factors, UN M49 sub-region random effect (World Bank regions
-# until 21/10/2026), main 175-country model + separate 13-country group3 model)
-# with ONE change: the all-cause mortality source - previously a life table from Samir KC and
-# population projections from wcde, or online SSP explorer tool used to convert the
-# model's predicted CVD SHARE into death COUNTS.
+# until 21/10/2026)) with ONE change: the all-cause mortality source - previously
+# a life table from Samir KC and population projections from wcde, or online SSP
+# explorer tool used to convert the model's predicted CVD SHARE into death COUNTS.
+#
+# One model for all 188 countries (16/12/2026): the 13 countries ATG, BRB, BRN,
+# DJI, ERI, GRD, GUM, LBY, MRT, PNG, SYC, UZB, VIR were until then fitted in a
+# separate model without TFR (chapters 8-9), because Data/tfr.rds had no TFR
+# history for them. Their 1990-2024 TFR is now filled from UN WPP 2024
+# (Transcript/CVD_Projection/TFR_group3_history.R, run before this script), so
+# they are fitted and projected in the main model with the other 175 countries.
+# Previous two-model version: Transcript/History/CVD_projections_two_models_20261216.R,
+# its output: Results/History/FinalOutput_two_models_20261216/. Comparison of the
+# two: Transcript/Tests/Group3InMain_03_compare.R (Results/Tests/History/Group3InMain/).
+# The cap on the projected CVD share (0.85, chapter 5) is unchanged.
 #
 # =============================================================================
 
@@ -60,7 +70,7 @@ reference_scenario <- "SSP2"  # candidate risk-factor covariates, availability v
 # edu is NA for ages 0-4, 5-9, and 10-14 (no meaningful "years of education
 # attained" statistic exists that young) -- not required globally; each age
 # group's own required-column list and model formula add edu_z back in only
-# when the age is 15+ (see chapters 4/5/8b/8c below).
+# when the age is 15+ (see chapters 4/5 below).
 age_young <- c("0-4", "5-9", "10-14")
 
 base_required_cols <- c(              # columns that must be non-NA for a row to be usable when FITTING the model
@@ -344,7 +354,7 @@ proj_spline <- proj_frame_base %>%      # generate the actual projected cardiova
 # complete-cases filter below: the share is projected every year, but
 # all-cause deaths (and so deaths) exist only on ProjDeaths' 5-year grid, so
 # the off-grid years are dropped from proj_spline. Saved as
-# proj_share_annual.rds in chapter 9.
+# proj_share_annual.rds in chapter 6.
 proj_share_annual <- proj_spline %>%
   filter(!is.na(pred_ratio_cardio)) %>%
   select(scenario, iso3, age, sex, year, pop, pred_ratio_cardio)
@@ -357,6 +367,10 @@ head(proj_spline)   # quick sanity check of the final projection frame
 # 6) SAVE OUTCOME PROJECTION IN RESULTS
 # -----------------------------------------------------------------------------
 saveRDS(proj_spline, file.path(output_dir, "proj_spline.rds"))   # persist the final projection to disk
+
+proj_share_annual <- proj_share_annual %>%       # annual CVD share 2024-2100, all 188 countries, by age and sex
+  mutate(iso3 = as.character(iso3), sex = as.character(sex), pred_ratio_cardio = as.numeric(pred_ratio_cardio))
+saveRDS(proj_share_annual, file.path(output_dir, "proj_share_annual.rds"))
 
 # -----------------------------------------------------------------------------
 # 7) SAVE COMBINED OBSERVED + PROJECTED SERIES
@@ -387,286 +401,4 @@ obs_and_proj <- bind_rows(observed_series, projected_series)   # stack historica
 
 saveRDS(obs_and_proj, file.path(output_dir, "obs_and_proj.rds"))   # persist the combined observed + projected series to disk
 
-# -----------------------------------------------------------------------------
-# 8) GROUP3 COUNTRIES (13): SEPARATE MODEL, NO TFR
-# -----------------------------------------------------------------------------
-# ATG, BRB, BRN, DJI, ERI, GRD, GUM, LBY, MRT, PNG, SYC, UZB, VIR never make it
-# into the model above: tfr.rds only has 2025-2100 fertility rates for them (no
-# 1990-2024 history), so every historical row fails base_required_cols's tfr
-# check. This chapter fits a second, separate pooled model for just these 13
-# countries -- same model family (natural-spline year term, region/country +
-# per-country year-slope random effects) but with tfr dropped from the
-# formula/required columns. All-cause mortality still comes from the same
-# ProjDeaths_2025_shifted.rds source (mx_proj) used above -- that file
-# already covers all 13.
-
-group3_iso3 <- c("ATG", "BRB", "BRN", "DJI", "ERI", "GRD", "GUM",
-                 "LBY", "MRT", "PNG", "SYC", "UZB", "VIR")  # the 13 countries this chapter covers
-
-base_required_cols_g3      <- setdiff(base_required_cols, "tfr")       # same completeness check as the main model, minus tfr
-proj_base_required_cols_g3 <- setdiff(proj_base_required_cols, "tfr")   # same, for the projection frame
-
-# --- 8a) Build fitting data for the 13 countries (no tfr join, no tfr requirement) ---
-
-obs_base_g3 <- cardio %>%                                                     # observed CVD/all-cause deaths, restricted to group3
-  filter(iso3 %in% group3_iso3) %>%
-  mutate(scenario = reference_scenario) %>%
-  left_join(covariates, by = c("scenario", "iso3", "age", "sex", "year")) %>%   # education/urbanization/GDP (already covers group3)
-  left_join(rf_hist, by = c("iso3", "age", "sex", "year")) %>%                  # historical risk factors (shared table, now covers group3 too)
-  mutate(
-    pop = pmax(pop, 0.001),
-    gdp = pmax(gdp, 1),
-    year_c = year - 1990,
-    region = make_un_subregion(iso3),
-    ratio_cardio = death / allcause_death,
-    ratio_cardio = pmin(pmax(ratio_cardio, eps), 1 - eps),
-    log_ratio_cardio = log(ratio_cardio)
-  ) %>%
-  filter(!year %in% covid_years)
-
-obs_complete_g3 <- obs_base_g3 %>%                                            # rows usable for fitting (tfr not required here)
-  filter(complete.cases(across(all_of(base_required_cols_g3)))) %>%
-  mutate(
-    sex = factor(sex),
-    iso3 = factor(iso3),
-    region = factor(region),
-    log_gdp = log(gdp)
-  )
-
-std_g3 <- obs_complete_g3 %>%                                                 # per age group, as std_full
-  group_by(age) %>%                                                 # standardize using THIS 13-country sample's own mean/sd --
-  summarise(                                                                   # a separate model needs its own scale, not the main model's
-    edu_mean = mean(edu, na.rm = TRUE), edu_sd = sd(edu, na.rm = TRUE),
-    urban_mean = mean(urban, na.rm = TRUE), urban_sd = sd(urban, na.rm = TRUE),
-    log_gdp_mean = mean(log_gdp, na.rm = TRUE), log_gdp_sd = sd(log_gdp, na.rm = TRUE),
-    smoking_mean = mean(smoking, na.rm = TRUE), smoking_sd = sd(smoking, na.rm = TRUE),
-    fpg_mean = mean(fpg, na.rm = TRUE), fpg_sd = sd(fpg, na.rm = TRUE),
-    sbp_mean = mean(sbp, na.rm = TRUE), sbp_sd = sd(sbp, na.rm = TRUE),
-    ldl_mean = mean(ldl, na.rm = TRUE), ldl_sd = sd(ldl, na.rm = TRUE),
-    sodium_mean = mean(sodium, na.rm = TRUE), sodium_sd = sd(sodium, na.rm = TRUE),
-    albuminuria_mean = mean(albuminuria, na.rm = TRUE), albuminuria_sd = sd(albuminuria, na.rm = TRUE),
-    ckd5_mean = mean(ckd5, na.rm = TRUE), ckd5_sd = sd(ckd5, na.rm = TRUE),
-    .groups = "drop"
-  )
-
-obs_model_full_g3 <- obs_complete_g3 %>%
-  left_join(std_g3, by = "age") %>%                                            # per-age mean/sd                                     # add the standardized (z-scored) version of every covariate, no tfr_z
-  mutate(
-    edu_z = standardize_value(edu, edu_mean, edu_sd),
-    urban_z = standardize_value(urban, urban_mean, urban_sd),
-    gdp_z = standardize_value(log_gdp, log_gdp_mean, log_gdp_sd),
-    smoking_z = standardize_value(smoking, smoking_mean, smoking_sd),
-    fpg_z = standardize_value(fpg, fpg_mean, fpg_sd),
-    sbp_z = standardize_value(sbp, sbp_mean, sbp_sd),
-    ldl_z = standardize_value(ldl, ldl_mean, ldl_sd),
-    sodium_z = standardize_value(sodium, sodium_mean, sodium_sd),
-    albuminuria_z = standardize_value(albuminuria, albuminuria_mean, albuminuria_sd),
-    ckd5_z = standardize_value(ckd5, ckd5_mean, ckd5_sd)
-  )
-
-# --- 8b) Fit one model per age group, formula identical to the main model minus tfr_z ---
-# 13 countries is a much thinner sample than the main 175 -- some age groups throw
-# rank-deficiency/singular-fit warnings (fine, just noisier variance estimates from
-# regions with only 1 country in them) but a tryCatch guards against a hard failure
-# stopping the whole script if one age group's model can't be fit at all.
-
-fit_lmer_safe_g3 <- function(formula, data, label) {
-  tryCatch(
-    lmer(formula, data = data, REML = FALSE,
-        control = lmerControl(optimizer = "bobyqa", optCtrl = list(maxfun = 2e5))),
-    error = function(e) NULL
-  )
-}
-
-models_by_age_g3 <- obs_model_full_g3 %>%
-  group_by(age) %>%
-  group_modify(~ {
-    age_label <- unique(.y$age)
-    age_rfs <- risk_factor_cols[vapply(
-      .x %>% select(all_of(risk_factor_cols)),
-      function(column) any(!is.na(column)),
-      logical(1)
-    )]
-
-    is_adult <- !(age_label %in% age_young)                            # edu_z only enters the model/completeness check for ages 15+
-    required_cols <- c(base_required_cols_g3, age_rfs, if (is_adult) "edu")
-    obs_age <- .x %>% filter(complete.cases(across(all_of(required_cols))))
-
-    if (nrow(obs_age) == 0) {
-      return(tibble(model = list(NULL), age_rfs = list(character()), resid = list(tibble())))
-    }
-
-    age_rfs_z <- if (length(age_rfs) > 0) paste0(age_rfs, "_z") else character()  # TEST VARIANT: guard against the empty-vector paste0() pitfall
-    formula_terms <- c(                             # same terms as the main model, minus tfr_z
-      if (is_adult) "edu_z", "urban_z", "gdp_z",
-      age_rfs_z,
-      "urban_z:gdp_z", "sex", spline_term
-    )
-    model_formula <- as.formula(
-      paste(
-        "log_ratio_cardio ~",
-        paste(formula_terms, collapse = " + "),
-        "+ (1 | region / iso3) + (0 + year_c | iso3)"
-      )
-    )
-
-    fitted_model <- fit_lmer_safe_g3(model_formula, obs_age, paste("Group3 age", age_label))
-    if (is.null(fitted_model)) {
-      return(tibble(model = list(NULL), age_rfs = list(age_rfs), resid = list(tibble())))
-    }
-
-    residuals_by_group <- obs_age %>%
-      mutate(
-        fitted_lmer = predict(
-          fitted_model,
-          newdata = obs_age,
-          re.form = ~ (1 | region / iso3),
-          allow.new.levels = TRUE
-        ),
-        resid_lmer = log_ratio_cardio - fitted_lmer
-      ) %>%
-      group_by(iso3, sex) %>%
-      arrange(year, .by_group = TRUE) %>%
-      summarise(
-        last_resid = last(resid_lmer),
-        last_train_year = max(year),
-        .groups = "drop"
-      ) %>%
-      mutate(age = age_label)
-
-    tibble(
-      model = list(fitted_model),
-      age_rfs = list(age_rfs),
-      resid = list(residuals_by_group)
-    )
-  }) %>%
-  ungroup()
-
-# --- 8c) Project the 13 countries, 2024-2100, all 5 SSPs (all-cause deaths from the same ProjDeaths_2025_shifted.rds/mx_proj used above) ---
-
-proj_frame_base_g3 <- pop %>%
-  filter(year > 2023, iso3 %in% group3_iso3) %>%
-  mutate(
-    pop = pop * 1000,
-    pop = pmax(pop, 0.001)
-  ) %>%
-  left_join(covariates, by = c("scenario", "iso3", "age", "sex", "year")) %>%
-  left_join(mx_proj, by = c("scenario", "iso3", "age", "sex", "year")) %>%       # same all-cause death-count source as the main pipeline
-  left_join(risk_factors, by = c("scenario", "iso3", "age", "sex", "year")) %>%  # projected risk factors, all 5 SSPs (shared table, now covers group3 too)
-  left_join(std_g3, by = "age") %>%                                              # per-age mean/sd from the group3 fitting sample
-  mutate(
-    gdp = pmax(gdp, 1),
-    on_mx_grid = !is.na(allcause_deaths_projdeaths),                 # TRUE only for years actually present in ProjDeaths_2025_shifted's 5-year grid (before the zero-check below)
-    allcause_deaths_projdeaths = ifelse(allcause_deaths_projdeaths == 0, NA_real_, allcause_deaths_projdeaths),
-    year_c = year - 1990,
-    region = make_un_subregion(iso3),
-    log_gdp = log(gdp),
-    edu_z = standardize_value(edu, edu_mean, edu_sd),          # standardize using the group3 sample's own mean/sd
-    urban_z = standardize_value(urban, urban_mean, urban_sd),
-    gdp_z = standardize_value(log_gdp, log_gdp_mean, log_gdp_sd),
-    smoking_z = standardize_value(smoking, smoking_mean, smoking_sd),
-    fpg_z = standardize_value(fpg, fpg_mean, fpg_sd),
-    sbp_z = standardize_value(sbp, sbp_mean, sbp_sd),
-    ldl_z = standardize_value(ldl, ldl_mean, ldl_sd),
-    sodium_z = standardize_value(sodium, sodium_mean, sodium_sd),
-    albuminuria_z = standardize_value(albuminuria, albuminuria_mean, albuminuria_sd),
-    ckd5_z = standardize_value(ckd5, ckd5_mean, ckd5_sd)
-  )
-
-proj_spline_g3 <- proj_frame_base_g3 %>%
-  group_by(age) %>%
-  group_modify(~ {
-    age_label <- unique(.y$age)
-    model_row <- models_by_age_g3 %>% filter(age == age_label)
-
-    if (nrow(model_row) == 0L || is.null(model_row$model[[1]])) {
-      return(tibble())
-    }
-
-    age_rfs <- model_row$age_rfs[[1]]
-    is_adult <- !(age_label %in% age_young)                            # edu wasn't a predictor for this age's model if it's young -- don't require it here either
-    required_cols <- setdiff(c(proj_base_required_cols_g3, age_rfs, if (is_adult) "edu"), "allcause_deaths_projdeaths")
-
-    proj_age <- .x %>%
-      filter(complete.cases(across(all_of(required_cols)))) %>%
-      mutate(
-        sex = factor(sex, levels = levels(obs_complete_g3$sex)),
-        iso3 = factor(iso3, levels = levels(obs_complete_g3$iso3)),
-        region = factor(region, levels = levels(obs_complete_g3$region))
-      ) %>%
-      filter(!is.na(sex), !is.na(iso3), !is.na(region))
-
-    if (nrow(proj_age) == 0L) {
-      return(tibble())
-    }
-
-    fitted_model <- model_row$model[[1]]
-    proj_age <- proj_age %>%
-      mutate(
-        pred_log_m_cardio_base = predict(
-          fitted_model,
-          newdata = proj_age,
-          re.form = ~ (1 | region / iso3),
-          allow.new.levels = TRUE
-        )
-      )
-
-    residuals_by_group <- model_row$resid[[1]]
-
-    proj_age %>%
-      left_join(residuals_by_group, by = c("iso3", "sex")) %>%
-      mutate(
-        last_resid = coalesce(last_resid, 0),
-        last_train_year = coalesce(last_train_year, 2023L),
-        years_ahead = year - last_train_year,
-        resid_damped = last_resid * exp(-0.05 * years_ahead),
-        pred_log_ratio = pred_log_m_cardio_base + resid_damped,
-        pred_ratio_cardio = pmin(pmax(exp(pred_log_ratio), eps), 0.85),
-        pred_allcause_deaths = allcause_deaths_projdeaths,
-        pred_cardio_deaths = pred_ratio_cardio * pred_allcause_deaths,
-        pred_allcause_deaths = ifelse(on_mx_grid, coalesce(pred_allcause_deaths, 0), pred_allcause_deaths),  # on-grid + literal-0 means 0 deaths, not a missing row; off-grid years stay NA and get dropped below, unchanged from before
-        pred_cardio_deaths = ifelse(on_mx_grid, coalesce(pred_cardio_deaths, 0), pred_cardio_deaths)
-      ) %>%
-      select(scenario, iso3, sex, year, pop, pred_ratio_cardio, pred_cardio_deaths, pred_allcause_deaths)
-  }) %>%
-  ungroup()
-
-proj_share_annual_g3 <- proj_spline_g3 %>%   # annual share for the 13 countries (see chapter 5)
-  filter(!is.na(pred_ratio_cardio)) %>%
-  select(scenario, iso3, age, sex, year, pop, pred_ratio_cardio)
-
-proj_spline_g3 <- proj_spline_g3[complete.cases(proj_spline_g3), ]
-
-# -----------------------------------------------------------------------------
-# 9) COMBINE MAIN (175) + GROUP3 (13) PROJECTIONS INTO ONE FINAL FILE
-# -----------------------------------------------------------------------------
-
-proj_spline <- bind_rows(                                       # overwrite proj_spline so it now covers all 188 countries
-  proj_spline %>% mutate(iso3 = as.character(iso3), sex = as.character(sex)),
-  proj_spline_g3 %>% mutate(iso3 = as.character(iso3), sex = as.character(sex))
-)
-
-saveRDS(proj_spline, file.path(output_dir, "proj_spline.rds"))   # re-save proj_spline.rds, now the one final 188-country projection file
-
-proj_share_annual <- bind_rows(                                   # annual CVD share 2024-2100, all 188 countries, by age and sex
-  proj_share_annual    %>% mutate(iso3 = as.character(iso3), sex = as.character(sex)),
-  proj_share_annual_g3 %>% mutate(iso3 = as.character(iso3), sex = as.character(sex))
-) %>%
-  mutate(pred_ratio_cardio = as.numeric(pred_ratio_cardio))
-saveRDS(proj_share_annual, file.path(output_dir, "proj_share_annual.rds"))
-
-projected_series <- proj_spline %>%                              # rebuild the projected half of the combined series (same recipe as chapter 7)
-  mutate(
-    iso3 = as.character(iso3),
-    sex = as.character(sex),
-    cardio_deaths = pred_cardio_deaths,
-    allcause_deaths = pred_allcause_deaths,
-    cardio_share = pred_ratio_cardio
-  ) %>%
-  select(scenario, iso3, age, sex, year, pop, cardio_deaths, allcause_deaths, cardio_share)
-
-obs_and_proj <- bind_rows(observed_series, projected_series)     # observed_series (chapter 7) already covers all 204 historical countries
-
-saveRDS(obs_and_proj, file.path(output_dir, "obs_and_proj.rds"))   # re-save obs_and_proj.rds, now the one final combined observed + projected file
-
-cat("\nDone. Output written to:", output_dir, "\n")
+cat("\nDone. Countries projected:", n_distinct(proj_spline$iso3), "| output written to:", output_dir, "\n")
